@@ -1,0 +1,70 @@
+name: Publish
+
+# Copies the public pages of the portfolio here, without the editor.
+# Runs every 15 minutes, and only publishes when something changed.
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+env:
+  LIVE: https://portfolio-zeta-ashy-oq7zohql7g.vercel.app
+  SITE_URL: https://${{ github.repository_owner }}.github.io
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ env.SITE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/portfolio
+
+      - name: See what changed
+        id: check
+        run: |
+          curl -fsS --retry 3 "$LIVE/site.json" -o content/site.json
+          node -e 'const s = JSON.parse(require("fs").readFileSync("content/site.json")); if (!s.name || !Array.isArray(s.projects)) throw new Error("This is not the site")'
+          version="$(git rev-parse HEAD)-$(sha256sum content/site.json | cut -c1-64)"
+          echo "$version" > public/version.txt
+          old="$(curl -fsS "$SITE_URL/version.txt" || true)"
+          if [ "$version" != "$old" ] || [ "$GITHUB_EVENT_NAME" != schedule ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+      - if: steps.check.outputs.changed
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - if: steps.check.outputs.changed
+        name: Build
+        env:
+          STATIC_SITE: "1"
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          rm -rf app/admin
+          npm ci
+          npm run build
+          # Files need an ending here, or shared links show no picture.
+          mv out/opengraph-image out/opengraph-image.png
+          grep -rl opengraph-image out | xargs sed -i 's/opengraph-image?/opengraph-image.png?/g'
+
+      - if: steps.check.outputs.changed
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+
+      - if: steps.check.outputs.changed
+        uses: actions/deploy-pages@v4
